@@ -4,7 +4,6 @@ const LAT = -11.15; // Huancayo
 const LON = -75.99;
 const TZ = 'America/Lima';
 
-// Variables para la caché
 let cacheData = null;
 let cacheTime = 0;
 const CACHE_TTL = 15 * 60 * 1000; // 15 minutos
@@ -47,7 +46,7 @@ async function fetchOpenMeteo() {
       }
     };
   } catch (error) {
-    console.log('⚠️ Open-Meteo falló:', error.message);
+    // Retornamos null silenciosamente para no ensuciar los logs de Render
     return null;
   }
 }
@@ -55,9 +54,8 @@ async function fetchOpenMeteo() {
 // 2. API de Respaldo (wttr.in)
 async function fetchWttrIn() {
   try {
-    console.log('🔄 Usando API de respaldo (wttr.in)...');
     const res = await fetch(`https://wttr.in/${LAT},${LON}?format=j1`, {
-      headers: { 'User-Agent': 'curl/7.64.1' } // wttr.in prefiere este user-agent
+      headers: { 'User-Agent': 'curl/7.64.1' }
     });
     if (!res.ok) throw new Error(`wttr.in HTTP Error: ${res.status}`);
     
@@ -83,7 +81,6 @@ async function fetchWttrIn() {
       tomorrow: parseDay(data.weather[1] || data.weather[0])
     };
   } catch (error) {
-    console.error('❌ Fallback wttr.in también falló:', error.message);
     return null;
   }
 }
@@ -93,14 +90,16 @@ export async function getWeather() {
   const now = Date.now();
   
   if (cacheData && (now - cacheTime < CACHE_TTL)) {
-    console.log('🌤️ Usando datos del clima en caché (rápido y sin errores)');
+    console.log('🌤️ Clima obtenido desde la memoria caché (rápido)');
     return cacheData;
   }
 
+  // Intentamos la principal
   let data = await fetchOpenMeteo();
   
+  // Si falla, usamos la de respaldo y avisamos de forma amigable
   if (!data) {
-    console.log('🔄 Open-Meteo falló (error 429). Pasando a wttr.in...');
+    console.log('ℹ️ API principal ocupada. Usando API de respaldo (wttr.in)...');
     data = await fetchWttrIn();
   }
   
