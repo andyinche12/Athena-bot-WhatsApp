@@ -1,6 +1,6 @@
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   Browsers,
   delay,
   initAuthCreds,
@@ -83,15 +83,15 @@ let sock = null;
 export async function startWhatsApp(onMessage) {
   console.log('🚀 Iniciando conexión con WhatsApp...');
 
-  // 1. Forzamos la versión más reciente. Si falla, usamos una versión reciente manual.
+  // ✅ FIX CLAVE: Usar fetchLatestWaWebVersion para obtener la versión más reciente y aceptada
   let version;
   try {
-    const result = await fetchLatestBaileysVersion();
+    const result = await fetchLatestWaWebVersion();
     version = result.version;
-    console.log(`📡 Usando versión v${version.join('.')}, isLatest: ${result.isLatest}`);
+    console.log(`📡 Usando versión de WhatsApp Web v${version.join('.')}, isLatest: ${result.isLatest}`);
   } catch (error) {
     console.log('⚠️ No se pudo obtener la última versión, usando una manual reciente.');
-    version = [2, 3000, 1056643362]; // Versión de Noviembre 2026
+    version = [2, 3000, 1056616254]; // Versión manual reciente como respaldo
   }
   
   const { state, saveCreds } = await useSupabaseAuthState();
@@ -101,8 +101,8 @@ export async function startWhatsApp(onMessage) {
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
     auth: state,
-    // 👇 EL FIX CLAVE: Usar macOS en lugar de Ubuntu/Linux
-    browser: Browsers.macOS('Desktop'), 
+    // ✅ FIX CLAVE: Usar Browsers.ubuntu('Chrome') en lugar de macOS('Desktop')
+    browser: Browsers.ubuntu('Chrome'), 
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -110,7 +110,6 @@ export async function startWhatsApp(onMessage) {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-    // Si llega un QR, lo mostramos y pedimos el código de vinculación
     if (qr) {
       console.log('\n📱 QR RECIBIDO. Si prefieres usar código de vinculación...');
       qrcode.generate(qr, { small: true }); 
@@ -135,9 +134,9 @@ export async function startWhatsApp(onMessage) {
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
 
-      // 👇 FIX: Si es error 405, NO reintentar en bucle. Detener y avisar.
-      if (statusCode === 405) {
-        console.error('❌ Error 405: WhatsApp rechazó la conexión. Se detiene el bucle de reconexión.');
+      // ✅ FIX CLAVE: Detener el bucle si es error 428 o 405
+      if (statusCode === 428 || statusCode === 405) {
+        console.error(`❌ Error ${statusCode}: WhatsApp rechazó la conexión. Se detiene el bucle de reconexión.`);
         return;
       }
 
