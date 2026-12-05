@@ -1,5 +1,7 @@
 import cron from 'node-cron';
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import { config } from '../config/env.js';
 import { sendText } from '../services/whatsapp/client.js';
 import {
@@ -33,8 +35,6 @@ const DAYS_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes'
  * Envía un mensaje a todos los owners (número + LID, sin duplicados).
  */
 async function broadcast(text) {
-  // WhatsApp moderno usa LID (nuevo formato). Si hay LID, usamos SOLO LID
-  // (evita enviar 2 veces al mismo usuario). Si no hay, caemos al número clásico.
   const targets = config.ownerLids.length > 0 ? config.ownerLids : config.owners;
 
   for (const owner of targets) {
@@ -60,8 +60,6 @@ function tomorrowISO() {
 
 /**
  * Fusiona bloques consecutivos del mismo curso (por el refrigerio).
- * Ej: Lunes tiene comprensión inglés de 10:15-11:00 y 11:20-12:50
- *     → se convierte en 10:15-12:50 (con refrigerio)
  */
 function mergeAdjacentClasses(classes) {
   const out = [];
@@ -80,10 +78,10 @@ function mergeAdjacentClasses(classes) {
 }
 
 /* ============================================================
- *  07:00 — Clima mañana + clases del día
+ *  06:00 — Clima mañana + clases del día (Modificado a las 6 AM)
  * ============================================================ */
 async function reminderToday() {
-  console.log('\n☀️ [CRON] Recordatorio de hoy (07:00)');
+  console.log('\n☀️ [CRON] Recordatorio de hoy (06:00)');
 
   const today = new Date();
   const dayName = DAYS_ES[today.getDay()];
@@ -205,7 +203,6 @@ async function reminderTomorrow() {
   lines.push('✅ *sí estudié*');
   lines.push('❌ *no estudié*');
 
-  // Igual que broadcast: usar solo LID si está disponible
   const targets = config.ownerLids.length > 0 ? config.ownerLids : config.owners;
   for (const owner of targets) {
     for (const tc of toConfirm) {
@@ -295,88 +292,7 @@ async function eveningReview() {
 }
 
 /* ============================================================
- *  Domingo 20:00 — Resumen semanal (legacy, se mantiene por compat)
- * ============================================================ */
-async function reminderWeeklyPreview() {
-  console.log('\n📊 [CRON] Resumen semanal (domingo 20:00)');
-
-  const { week, range, courses } = getNextWeekTopics();
-
-  const lines = [`📊 *Resumen de la semana*\n`];
-
-  try {
-    const study = await getStudyStats(config.owners[0], 7);
-    lines.push(`📚 *Estudio*`);
-    if (study.total === 0) {
-      lines.push(`• Sin confirmaciones esta semana`);
-    } else {
-      const pct = Math.round((study.studied / study.total) * 100);
-      lines.push(`✅ Confirmaste estudio: *${study.studied}/${study.total}* días (${pct}%)`);
-      if (pct >= 70) lines.push(`🔥 ¡Gran semana, sigue así!`);
-      else if (pct >= 40) lines.push(`👍 Buen ritmo, puedes más.`);
-      else lines.push(`💪 Vamos a subir ese ritmo esta semana.`);
-    }
-    lines.push('');
-  } catch (err) {
-    console.error('Error stats estudio:', err.message);
-  }
-
-  try {
-    const tasks = await getPendingTasks(config.owners[0]);
-    if (tasks.length === 0) {
-      lines.push(`📝 *Tareas: ✅ Todo al día*`);
-    } else {
-      lines.push(`📝 *Tareas pendientes: ${tasks.length}*`);
-      for (const t of tasks.slice(0, 5)) {
-        const due = t.due_date ? ` — 📅 ${t.due_date}` : '';
-        lines.push(`• ${t.title}${due}`);
-      }
-      if (tasks.length > 5) lines.push(`_(+${tasks.length - 5} más)_`);
-    }
-    lines.push('');
-  } catch (err) {
-    console.error('Error stats tareas:', err.message);
-  }
-
-  try {
-    const cards = await getFlashcards(config.owners[0]);
-    if (cards.length > 0) {
-      const total = cards.length;
-      const mastered = cards.filter(
-        (c) => c.times_shown >= 3 && c.times_right / c.times_shown >= 0.8
-      ).length;
-      const toReview = total - mastered;
-
-      lines.push(`🎴 *Flashcards*`);
-      lines.push(`• Total: ${total}`);
-      lines.push(`• ✅ Dominadas: ${mastered}`);
-      lines.push(`• 📖 Por repasar: ${toReview}`);
-      lines.push(`_Practica con !quiz_`);
-      lines.push('');
-    }
-  } catch (err) {
-    console.error('Error stats flashcards:', err.message);
-  }
-
-  lines.push(`📅 *Semana ${week} empieza mañana*`);
-  lines.push(`_${range}_\n`);
-
-  for (const c of courses.slice(0, 4)) {
-    lines.push(`📚 *${c.courseName}*`);
-    lines.push(`📖 ${c.topic}\n`);
-  }
-
-  if (courses.length > 4) {
-    lines.push(`_(+${courses.length - 4} cursos más)_\n`);
-  }
-
-  lines.push('💪 ¡Buena semana, mi amor!');
-
-  await broadcast(lines.join('\n'));
-}
-
-/* ============================================================
- *  Domingo 20:00 — 🌙 Preparando el lunes
+ *  Domingo 20:00 — Preparando el lunes
  * ============================================================ */
 export async function sendSundayPrep() {
   console.log('\n🌙 [CRON] Preparando el lunes (domingo 20:00)');
@@ -390,19 +306,17 @@ export async function sendSundayPrep() {
   const lunesClasses = getClassesForDay(lunesIdx);
   const nextWeek = getCurrentWeek() + 1;
 
-  // 🌤️ Clima del lunes
   let weatherBlock = '';
   try {
     const weather = await getWeather();
-    if (weather?.manana) {
-      const m = weather.manana;
+    if (weather?.tomorrow) {
+      const m = weather.tomorrow;
       const lines = [
         '🌤️ *Clima mañana*',
-        `${m.emoji} ${m.desc}, ${m.tempMin}° - ${m.tempMax}°C`,
-        `Mañana: ${m.morning.temp}°C · Tarde: ${m.afternoon.temp}°C`,
+        `Mañana: ${m.morning.temp}°C · Tarde: ${m.noon.temp}°C`,
       ];
-      if (m.rainProb >= 40) {
-        lines.push(`☔ Probabilidad de lluvia: ${m.rainProb}% — lleva paraguas`);
+      if (m.morning.rainProb >= 40) {
+        lines.push(`☔ Probabilidad de lluvia: ${m.morning.rainProb}% — lleva paraguas`);
       }
       weatherBlock = lines.join('\n');
     }
@@ -410,7 +324,6 @@ export async function sendSundayPrep() {
     console.error('Error clima en sendSundayPrep:', err.message);
   }
 
-  // 📚 Clases del lunes (con merge)
   let classesBlock = '';
   if (lunesClasses.length === 0) {
     classesBlock = `📚 Mañana ${lunesName} no tienes clases. ¡Descansa! 🎉`;
@@ -436,7 +349,6 @@ export async function sendSundayPrep() {
     classesBlock = lines.join('\n').trim();
   }
 
-  // 📅 Preview martes → viernes
   const previewLines = [];
   for (let i = 2; i <= 6; i++) {
     const dayIdx = (lunesIdx + (i - 1)) % 7;
@@ -450,7 +362,6 @@ export async function sendSundayPrep() {
     }
   }
 
-  // 📝 Tareas pendientes
   let taskLine = '';
   try {
     const tasks = await getPendingTasks(config.owners[0]);
@@ -462,7 +373,6 @@ export async function sendSundayPrep() {
     console.error('Error tareas en sendSundayPrep:', err.message);
   }
 
-  // Ensamblado
   const parts = ['🌙 *Preparando el lunes*'];
   if (weatherBlock) parts.push('', weatherBlock);
   if (classesBlock) parts.push('', classesBlock);
@@ -474,6 +384,39 @@ export async function sendSundayPrep() {
 
   await broadcast(parts.join('\n'));
 }
+
+/* ============================================================
+ *  🧹 LIMPIADOR AUTOMÁTICO DE CARPETA TMP (Cada hora)
+ * ============================================================ */
+function cleanTmpFolder() {
+  console.log('🧹 [CRON] Limpiando archivos temporales viejos...');
+  const tmpDir = path.join(process.cwd(), 'data', 'tmp');
+  
+  if (!fs.existsSync(tmpDir)) return;
+
+  const now = Date.now();
+  const ONE_HOUR = 60 * 60 * 1000; // 1 hora en milisegundos
+
+  fs.readdir(tmpDir, (err, files) => {
+    if (err) return console.error('Error leyendo carpeta tmp:', err);
+    
+    let deletedCount = 0;
+    files.forEach(file => {
+      const filePath = path.join(tmpDir, file);
+      fs.stat(filePath, (err, stats) => {
+        if (err) return;
+        // Si el archivo tiene más de 1 hora, lo borramos
+        if (now - stats.mtimeMs > ONE_HOUR) {
+          fs.unlink(filePath, (err) => {
+            if (!err) deletedCount++;
+          });
+        }
+      });
+    });
+    if (deletedCount > 0) console.log(`   🗑️ Se eliminaron ${deletedCount} archivos temporales.`);
+  });
+}
+
 
 /* ============================================================
  *  Self-ping anti-dormir Render
@@ -499,28 +442,31 @@ function startSelfPing() {
  *  Arranque de todos los cron jobs
  * ============================================================ */
 export function startCronJobs() {
-  cron.schedule('0 7 * * *', reminderToday, { timezone: 'America/Lima' });
+  // 👇 Cambiado a las 06:00 AM
+  cron.schedule('0 6 * * *', reminderToday, { timezone: 'America/Lima' });
   cron.schedule('0 12 * * *', middayWeather, { timezone: 'America/Lima' });
   cron.schedule('0 19 * * *', reminderTomorrow, { timezone: 'America/Lima' });
   cron.schedule('30 20 * * *', eveningReview, { timezone: 'America/Lima' });
-
-  // 🆕 Domingo 20:00 → Preparando el lunes (reemplaza al resumen legacy)
   cron.schedule('0 20 * * 0', sendSundayPrep, { timezone: 'America/Lima' });
+  
+  // 👇 Limpiador automático cada hora (minuto 0)
+  cron.schedule('0 * * * *', cleanTmpFolder, { timezone: 'America/Lima' });
 
   console.log('⏰ Cron jobs activos:');
-  console.log('   • 07:00 diario → clima mañana + clases del día');
+  console.log('   • 06:00 diario → clima mañana + clases del día (Actualizado)');
   console.log('   • 12:00 diario → clima mediodía + tarde');
   console.log('   • 19:00 diario → clima noche + mañana + clases mañana');
   console.log('   • 20:30 diario → repaso nocturno');
   console.log('   • Domingo 20:00 → 🌙 Preparando el lunes');
+  console.log('   • Cada hora → 🧹 Limpieza de archivos temporales');
 
   startSelfPing();
 }
 
 export {
-  reminderTomorrow,
   reminderToday,
-  reminderWeeklyPreview,
+  reminderTomorrow,
   eveningReview,
   middayWeather,
+  sendSundayPrep,
 };
