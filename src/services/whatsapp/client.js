@@ -83,15 +83,21 @@ let sock = null;
 export async function startWhatsApp(onMessage) {
   console.log('🚀 Iniciando conexión con WhatsApp...');
 
-  // ✅ FIX CLAVE: Usar fetchLatestWaWebVersion para obtener la versión más reciente
+  // ✅ FIX: Obtener la versión más reciente de WhatsApp Web directamente
   let version;
   try {
     const result = await fetchLatestWaWebVersion();
-    version = result.version;
-    console.log(`📡 Usando versión de WhatsApp Web v${version.join('.')}, isLatest: ${result.isLatest}`);
+    if (result.isLatest) {
+      version = result.version;
+      console.log(`📡 Usando versión de WhatsApp Web (live) v${version.join('.')}`);
+    } else {
+      // Respaldo manual con una versión reciente conocida
+      version = [2, 3000, 1056109635]; 
+      console.log(`📡 Usando versión de respaldo v${version.join('.')}`);
+    }
   } catch (error) {
-    console.log('⚠️ No se pudo obtener la última versión, usando una manual reciente.');
-    version = [2, 3000, 1056109635]; // Versión manual reciente como respaldo
+    console.log('⚠️ No se pudo obtener la versión, usando respaldo manual.');
+    version = [2, 3000, 1056109635];
   }
   
   const { state, saveCreds } = await useSupabaseAuthState();
@@ -101,7 +107,7 @@ export async function startWhatsApp(onMessage) {
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
     auth: state,
-    // ✅ FIX CLAVE: Usar macOS en lugar de Ubuntu/Web
+    // ✅ FIX CLAVE: Forzar plataforma MACOS para evitar el rechazo de WhatsApp
     browser: Browsers.macOS('Chrome'), 
   });
 
@@ -134,9 +140,9 @@ export async function startWhatsApp(onMessage) {
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
 
-      // ✅ FIX CLAVE: Detener el bucle si es error 405
+      // ✅ FIX: Detener el bucle si es error 405
       if (statusCode === 405) {
-        console.error('❌ Error 405: WhatsApp rechazó la conexión. Se detiene el bucle de reconexión.');
+        console.error('❌ Error 405: WhatsApp rechazó la conexión. Se detiene el bucle.');
         return;
       }
 
@@ -152,7 +158,7 @@ export async function startWhatsApp(onMessage) {
   sock.ev.on('messages.upsert', async (m) => {
     if (m.type === 'notify') {
       for (const msg of m.messages) {
-        if (!msg.key.fromMe) {
+        if (!msg.key.fromHome) {
           await onMessage(sock, msg);
         }
       }
