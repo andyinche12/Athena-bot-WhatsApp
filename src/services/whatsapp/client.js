@@ -1,38 +1,82 @@
 import makeWASocket, {
   DisconnectReason,
-  useMultiFileAuthState,
   fetchLatestBaileysVersion,
   Browsers,
   delay,
+  initAuthCreds,
+  BufferJSON,
+  proto
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import QRCode from 'qrcode-terminal';
-import { supabase } from '../../config/supabase.js';
+import { createClient } from '@supabase/supabase-js';
+import { config } from '../../config/env.js';
 
-// --- ¡CONFIGURA AQUÍ TU NÚMERO DE WHATSAPP! ---
-// Escribe tu número con el código de país, sin el signo +.
-// Ejemplo para Perú: '51914443022'
-const PHONE_NUMBER = '51914443022'; 
-// ---------------------------------------------
+// Conectamos con Supabase usando tus variables de entorno
+const supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+
+// Sistema de guardado de sesión para que no se borre cuando Render reinicie
+async function useSupabaseAuthState() {
+  const writeData = async (data, id) => {
+    try {
+      await supabase.from('baileys_auth').upsert({ id, data: JSON.stringify(data, BufferJSON.replacer) });
+    } catch (error) {
+      console.error('Error writing auth data:', error);
+    }
+  };
+
+  const readData = async (id) => {
+    try {
+      const { data, error } = await supabase.from('baileys_auth').select('data').eq('id', id).single();
+      if (data && data.data) {
+        return JSON.parse(data.data, BufferJSON.reviver);
+      }
+    } catch (error) {}
+    return null;
+  };
+
+  const removeData = async (id) => {
+    try {
+      await supabase.from('baileys_auth').delete().eq('id', id);
+    } catch (error) {}
+  };
+
+  const creds = (await readData('creds')) || initAuthCreds();
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type, ids) => {
+          const data = {};
+          await Promise.all(
+            ids.map(async (id) => {
+              let value = await readData(`${type}-${id}`);
+              if (type === 'app-state-sync-key' && value) {
+                value = proto.Message.AppStateSyncKeyData.fromObject(value);
+              }
+              data[id] = value;
+            })
+          );
+          return data;
+        },
+        set: async (data) => {
+          const tasks = [];
+          for (const category in data) {
+            for (const id in data[category]) {
+              const value = data[category][id];
+              const key = `${category}-${id}`;
+              tasks.push(value ? writeData(value, key) : removeData(key));
+            }
+          }
+          await Promise.all(tasks);
+        },
+      },
+    },
+    saveCreds: () => writeData(creds, 'creds'),
+  };
+}
 
 let sock = null;
-
-async function useSupabaseAuthState() {
-  try {
-    const { data: rows, error } = await supabase
-      .from('baileys_auth')
-      .select('*')
-      .limit(1);
-
-    if (error) throw error;
-    if (rows && rows.length > 0) {
-      return { state: rows[0].data, saveCreds: async () => {} };
-    }
-  } catch (e) {
-    console.log('⚠️ No se pudo cargar la sesión de Supabase, creando una nueva...');
-  }
-  return { state: null, saveCreds: async () => {} };
-}
 
 export async function startWhatsApp(onMessage) {
   console.log('🚀 Iniciando conexión con WhatsApp...');
@@ -44,20 +88,15 @@ export async function startWhatsApp(onMessage) {
   sock = makeWASocket({
     version,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
+    printQRInTerminal: true, // Esto hará que el QR salga en los logs de Render
     auth: state,
-    browser: Browsers.macOS('Desktop'), 
+    browser: Browsers.macOS('Desktop'), // ESTO ARREGLA EL ERROR 405 DE WHATSAPP
   });
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
-    if (qr) {
-      console.log('📱 Escanea este código QR desde tu WhatsApp:');
-      QRCode.generate(qr, { small: true });
-    }
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update;
 
     if (connection === 'open') {
       console.log('✅ ¡Conectado a WhatsApp exitosamente!');
@@ -70,18 +109,7 @@ export async function startWhatsApp(onMessage) {
       console.log(`🔌 Conexión cerrada. Código: ${statusCode}. Reconectar: ${shouldReconnect}`);
 
       if (shouldReconnect) {
-        if (statusCode === 405) {
-          console.log('💡 Solicitando código de vinculación por número de teléfono...');
-          try {
-            const code = await sock.requestPairingCode(PHONE_NUMBER);
-            console.log(`🔑 Tu código de vinculación es: ${code}`);
-            console.log('👉 Ve a WhatsApp > Dispositivos vinculados > Vincular con número de teléfono e ingrésalo.');
-          } catch (error) {
-            console.error('❌ Error al solicitar el código de vinculación:', error);
-          }
-        }
-        await delay(5000);
-        startWhatsApp(onMessage);
+        setTimeout(() => startWhatsApp(onMessage), 5000);
       }
     }
   });
