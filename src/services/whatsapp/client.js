@@ -1,6 +1,6 @@
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   Browsers,
   delay,
   initAuthCreds,
@@ -8,13 +8,15 @@ import makeWASocket, {
   proto
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
+import qrcode from 'qrcode-terminal';
 import { createClient } from '@supabase/supabase-js';
 import { config } from '../../config/env.js';
 
-// Conectamos con Supabase usando tus variables de entorno
 const supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
 
-// Sistema de guardado de sesión para que no se borre cuando Render reinicie
+// Tu número de WhatsApp para recibir el código de vinculación (sin el '+')
+const PHONE_NUMBER = '51914443022'; 
+
 async function useSupabaseAuthState() {
   const writeData = async (data, id) => {
     try {
@@ -81,22 +83,42 @@ let sock = null;
 export async function startWhatsApp(onMessage) {
   console.log('🚀 Iniciando conexión con WhatsApp...');
 
+  // 1. Forzamos la versión más reciente de WhatsApp Web
+  const { version, isLatest } = await fetchLatestWaWebVersion();
+  console.log(`📡 Usando versión de WhatsApp Web v${version.join('.')}, isLatest: ${isLatest}`);
+  
   const { state, saveCreds } = await useSupabaseAuthState();
-  const { version, isLatest } = await fetchLatestBaileysVersion();
-  console.log(`📡 Usando Baileys v${version.join('.')}, isLatest: ${isLatest}`);
 
   sock = makeWASocket({
     version,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: true, // Esto hará que el QR salga en los logs de Render
+    printQRInTerminal: false, // Lo desactivamos porque usaremos QR directo
     auth: state,
-    browser: Browsers.macOS('Desktop'), // ESTO ARREGLA EL ERROR 405 DE WHATSAPP
+    browser: Browsers.ubuntu('Chrome'), // Forzamos el navegador permitido por WhatsApp
   });
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect } = update;
+  sock.ev.on('connection.update', async (update) => {
+    const { connection, lastDisconnect, qr } = update;
+
+    // 2. Esperamos a que llegue el primer QR para pedir el código de vinculación de 8 dígitos
+    if (qr) {
+      console.log('\n📱 QR RECIBIDO. Si prefieres usar código de vinculación, revisa el log a continuación...');
+      qrcode.generate(qr, { small: true }); 
+
+      if (!sock.authState.creds.registered) {
+        setTimeout(async () => {
+          try {
+            const code = await sock.requestPairingCode(PHONE_NUMBER);
+            console.log(`\n🔑 CÓDIGO DE VINCULACIÓN: ${code}`);
+            console.log(`👉 Abre WhatsApp > Dispositivos vinculados > Vincular con número de teléfono e ingresa: ${code}\n`);
+          } catch (error) {
+            console.error('❌ Error solicitando código de vinculación:', error.message);
+          }
+        }, 3000);
+      }
+    }
 
     if (connection === 'open') {
       console.log('✅ ¡Conectado a WhatsApp exitosamente!');
