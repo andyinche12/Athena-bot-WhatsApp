@@ -1,6 +1,6 @@
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestWaWebVersion,
+  fetchLatestBaileysVersion,
   Browsers,
   delay,
   initAuthCreds,
@@ -83,18 +83,26 @@ let sock = null;
 export async function startWhatsApp(onMessage) {
   console.log('🚀 Iniciando conexión con WhatsApp...');
 
-  // 1. Forzamos la versión más reciente de WhatsApp Web
-  const { version, isLatest } = await fetchLatestWaWebVersion();
-  console.log(`📡 Usando versión de WhatsApp Web v${version.join('.')}, isLatest: ${isLatest}`);
+  // 1. Forzamos la versión más reciente. Si falla, usamos una versión reciente manual.
+  let version;
+  try {
+    const result = await fetchLatestBaileysVersion();
+    version = result.version;
+    console.log(`📡 Usando versión v${version.join('.')}, isLatest: ${result.isLatest}`);
+  } catch (error) {
+    console.log('⚠️ No se pudo obtener la última versión, usando una manual reciente.');
+    version = [2, 3000, 1056643362]; // Versión de Noviembre 2026
+  }
   
   const { state, saveCreds } = await useSupabaseAuthState();
 
   sock = makeWASocket({
     version,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: false, // Lo desactivamos porque usaremos QR directo
+    printQRInTerminal: false,
     auth: state,
-    browser: Browsers.ubuntu('Chrome'), // Forzamos el navegador permitido por WhatsApp
+    // 👇 EL FIX CLAVE: Usar macOS en lugar de Ubuntu/Linux
+    browser: Browsers.macOS('Desktop'), 
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -102,9 +110,9 @@ export async function startWhatsApp(onMessage) {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-    // 2. Esperamos a que llegue el primer QR para pedir el código de vinculación de 8 dígitos
+    // Si llega un QR, lo mostramos y pedimos el código de vinculación
     if (qr) {
-      console.log('\n📱 QR RECIBIDO. Si prefieres usar código de vinculación, revisa el log a continuación...');
+      console.log('\n📱 QR RECIBIDO. Si prefieres usar código de vinculación...');
       qrcode.generate(qr, { small: true }); 
 
       if (!sock.authState.creds.registered) {
@@ -126,8 +134,14 @@ export async function startWhatsApp(onMessage) {
 
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
+      // 👇 FIX: Si es error 405, NO reintentar en bucle. Detener y avisar.
+      if (statusCode === 405) {
+        console.error('❌ Error 405: WhatsApp rechazó la conexión. Se detiene el bucle de reconexión.');
+        return;
+      }
+
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log(`🔌 Conexión cerrada. Código: ${statusCode}. Reconectar: ${shouldReconnect}`);
 
       if (shouldReconnect) {
